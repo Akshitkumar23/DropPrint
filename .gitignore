@@ -40,6 +40,12 @@ libreoffice-profile/
 *.exe
 cloudflared.exe
 
+# Portable embedded Python runtime (built locally by build_installer.py)
+python_embed/
+
+# Main shopkeeper installer is published at repo root so it downloads from GitHub
+!/DropPrint_Setup.exe
+
 # OS artifacts
 Thumbs.db
 Desktop.ini

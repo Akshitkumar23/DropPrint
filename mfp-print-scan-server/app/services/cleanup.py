@@ -12,11 +12,13 @@ import asyncio
 import logging
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Set, Tuple
 
 from app.core.config import settings
 from app.core.database import get_db_connection
+from app.state_machine import record_job_event_py
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +27,9 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 DEFAULT_CLEANUP_DELAY_SECONDS = settings.retention_seconds
 DEFAULT_ABANDONED_TTL_SECONDS = settings.abandoned_ttl_seconds
+
+TERMINAL_STATUSES = ("COMPLETED", "CANCELLED", "REJECTED", "FAILED")
+ABANDONABLE_STATUSES = ("PENDING_PAYMENT", "UPLOADED")
 
 
 class DocumentCleanupService:
@@ -91,6 +96,48 @@ class DocumentCleanupService:
             t.daemon = True
             t.start()
 
+    @staticmethod
+    def _upload_path(file_key: str) -> Path:
+        return UPLOAD_DIR / Path(file_key).name
+
+    @staticmethod
+    def _age_seconds(timestamp: Optional[str]) -> int:
+        if not timestamp:
+            return 0
+        try:
+            if "T" in timestamp:
+                dt = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            else:
+                dt = datetime.strptime(timestamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            return max(0, int((datetime.now(timezone.utc) - dt).total_seconds()))
+        except Exception:
+            return 0
+
+    @staticmethod
+    def _unlink(path: Path) -> int:
+        try:
+            if path.is_file():
+                path.unlink(missing_ok=True)
+                return 1
+        except OSError as exc:
+            logger.warning("Could not delete %s: %s", path, exc)
+        return 0
+
+    @classmethod
+    def _delete_spool_files(cls, disk_path: Path, min_age_seconds: float = 0) -> int:
+        deleted = 0
+        for name in (f"spool_out_{disk_path.name}", f"spool_out_{disk_path.stem}.pdf"):
+            spool_file = disk_path.parent / name
+            if not spool_file.is_file():
+                continue
+            # Respect the retention window so a print processor still writing
+            # the virtual printer output is not cut off mid-job.
+            if min_age_seconds and (time.time() - spool_file.stat().st_mtime) < min_age_seconds:
+                continue
+            deleted += cls._unlink(spool_file)
+            logger.info("🔒 [SWEEPER PURGE] Removed associated spool out file: %s", spool_file.name)
+        return deleted
+
     @classmethod
     def sweep_expired_files(
         cls,
@@ -99,62 +146,98 @@ class DocumentCleanupService:
     ) -> int:
         """
         Sweeps file storage to auto-purge:
-        1. Completed, Cancelled, or Rejected job files older than completed_delay seconds.
-        2. Orphaned temporary spool output files.
-        3. Abandoned unprinted uploads older than abandoned_delay seconds.
+        1. Completed, Cancelled, Rejected, or Failed job files older than completed_delay seconds.
+        2. Abandoned unprinted uploads (customer never paid) older than abandoned_delay;
+           the job is auto-cancelled and its file removed.
+        3. Orphaned upload/temp/spool output files with no job row, older than abandoned_delay.
         Database records remain 100% intact for accounting.
         """
         deleted_count = 0
         now = time.time()
+        conn = None
 
         try:
             conn = get_db_connection()
             cur = conn.cursor()
 
-            # Query completed/cancelled jobs whose disk files should be purged
             cur.execute(
-                """SELECT id, file_r2_key, updated_at, status 
-                   FROM print_jobs 
-                   WHERE status IN ('COMPLETED', 'CANCELLED', 'REJECTED')"""
+                "SELECT id, status, file_r2_key, updated_at, created_at FROM print_jobs"
             )
-            for row in cur.fetchall():
+            rows = cur.fetchall()
+
+            referenced = {
+                Path(row["file_r2_key"]).name
+                for row in rows
+                if row["file_r2_key"]
+            }
+
+            for row in rows:
                 file_key = row["file_r2_key"]
                 if not file_key:
                     continue
 
-                file_id = file_key.replace("uploads/", "").replace(".pdf", "")
-                disk_path = UPLOAD_DIR / f"{file_id}.pdf"
-                if not disk_path.exists():
-                    disk_path = UPLOAD_DIR / Path(file_key).name
+                disk_path = cls._upload_path(file_key)
+                status = row["status"]
 
-                if disk_path.exists():
-                    mtime = disk_path.stat().st_mtime
-                    if (now - mtime) >= completed_delay:
-                        disk_path.unlink(missing_ok=True)
-                        deleted_count += 1
-                        logger.info("🔒 [SWEEPER PURGE] Removed completed job file: %s (job %s)", disk_path.name, row["id"])
+                if status in TERMINAL_STATUSES:
+                    if disk_path.is_file() and (now - disk_path.stat().st_mtime) >= completed_delay:
+                        deleted_count += cls._unlink(disk_path)
+                        logger.info(
+                            "🔒 [SWEEPER PURGE] Removed completed job file: %s (job %s)",
+                            disk_path.name,
+                            row["id"],
+                        )
+                    deleted_count += cls._delete_spool_files(disk_path, min_age_seconds=completed_delay)
 
-                # Remove associated spool files
-                for spool_file in [
-                    UPLOAD_DIR / f"spool_out_{file_id}.pdf",
-                    UPLOAD_DIR / f"spool_out_{disk_path.name}",
-                    UPLOAD_DIR / f"spool_out_{disk_path.stem}.pdf",
-                ]:
-                    if spool_file.exists():
-                        spool_file.unlink(missing_ok=True)
-                        deleted_count += 1
-                        logger.info("🔒 [SWEEPER PURGE] Removed associated spool out file: %s", spool_file.name)
+                elif status in ABANDONABLE_STATUSES:
+                    age = cls._age_seconds(row["updated_at"] or row["created_at"])
+                    if age >= abandoned_delay:
+                        cur.execute(
+                            """UPDATE print_jobs
+                               SET status = 'CANCELLED', error_message = ?, updated_at = datetime('now')
+                               WHERE id = ?""",
+                            ("Auto-cancelled: customer upload abandoned before counter payment", row["id"]),
+                        )
+                        record_job_event_py(
+                            conn,
+                            row["id"],
+                            status,
+                            "CANCELLED",
+                            "system",
+                            notes=f"Auto-cancelled abandoned upload after {abandoned_delay}s without payment",
+                        )
+                        deleted_count += cls._unlink(disk_path)
+                        deleted_count += cls._delete_spool_files(disk_path)
+                        logger.info(
+                            "🔒 [SWEEPER PURGE] Auto-cancelled abandoned upload: %s (job %s)",
+                            disk_path.name,
+                            row["id"],
+                        )
 
-            # Clean any orphaned spool_out_*.pdf files older than completed_delay
+            # Orphaned files with no job row (uploaded but job never created)
+            for entry in UPLOAD_DIR.iterdir():
+                if not entry.is_file() or entry.name == ".gitkeep":
+                    continue
+                if entry.name in referenced or entry.name.startswith("spool_out_"):
+                    continue
+                if (now - entry.stat().st_mtime) >= abandoned_delay:
+                    deleted_count += cls._unlink(entry)
+                    logger.info("🔒 [SWEEPER PURGE] Removed orphaned upload: %s", entry.name)
+
+            # Orphaned spool output files
             for orphan in UPLOAD_DIR.glob("spool_out_*.pdf"):
                 if (now - orphan.stat().st_mtime) >= completed_delay:
-                    orphan.unlink(missing_ok=True)
-                    deleted_count += 1
+                    deleted_count += cls._unlink(orphan)
                     logger.info("🔒 [SWEEPER PURGE] Removed orphaned spool file: %s", orphan.name)
 
-            conn.close()
+            conn.commit()
         except Exception as exc:
+            if conn is not None:
+                conn.rollback()
             logger.warning("Document cleanup sweeper encountered an issue: %s", exc)
+        finally:
+            if conn is not None:
+                conn.close()
 
         return deleted_count
 
@@ -164,7 +247,10 @@ class DocumentCleanupService:
         while True:
             try:
                 await asyncio.sleep(interval_seconds)
-                cls.sweep_expired_files(completed_delay=settings.retention_seconds)
+                cls.sweep_expired_files(
+                    completed_delay=settings.retention_seconds,
+                    abandoned_delay=settings.abandoned_ttl_seconds,
+                )
             except asyncio.CancelledError:
                 break
             except Exception as exc:

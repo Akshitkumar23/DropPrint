@@ -101,7 +101,7 @@ In millions of copy shops, cyber cafes, and Jan Seva Kendras, printing a simple 
 ### Single-Click Installer (`DropPrint_Setup.exe`)
 No Python, Git, or command-line setup required.
 
-1. Download **`DropPrint_Setup.exe`** from the [Releases](dist/) section.
+1. Download **`DropPrint_Setup.exe`** from the [repository root](DropPrint_Setup.exe) (or the Releases section).
 2. Run the installer and click **Install**.
 3. **Automated Setup:**
    * Installs to `C:\DropPrint`

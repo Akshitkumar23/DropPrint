@@ -57,7 +57,7 @@ if %errorlevel% equ 0 (
     if exist "%~dp0cloudflared.exe" (
         set "CF_TOKEN="
         if exist "%~dp0.env" (
-            for /f "tokens=1,2 delims==" %%A in ('findstr /i "^TUNNEL_TOKEN= ^CLOUDFLARE_TUNNEL_TOKEN=" "%~dp0.env" 2^>nul') do (
+            for /f "tokens=1,* delims==" %%A in ('findstr /i "^TUNNEL_TOKEN= ^CLOUDFLARE_TUNNEL_TOKEN=" "%~dp0.env" 2^>nul') do (
                 if not "%%B"=="" set "CF_TOKEN=%%B"
             )
         )

@@ -85,8 +85,13 @@ def ensure_icon():
 def create_payload_zip(output_zip: Path) -> int:
     """Creates a compressed zip payload of the DropPrint application for the installer."""
     print("[*] Creating compressed DropPrint payload bundle...")
-    exclude_dirs = {".git", "__pycache__", ".pytest_cache", "dist", "build"}
-    exclude_exts = {".pyc", ".tmp", ".log"}
+    # Runtime-only payload: never ship the dev venv, shop data, logs, or secrets.
+    exclude_dirs = {
+        ".git", ".venv", "venv", "__pycache__", ".pytest_cache", "dist", "build",
+        "data", "scans", "logs", "pdf-cache", "libreoffice-profile",
+        ".gsd", ".wrangler", "node_modules",
+    }
+    exclude_exts = {".pyc", ".tmp", ".log", ".db", ".db-wal", ".db-shm"}
     file_count = 0
 
     with zipfile.ZipFile(output_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
@@ -100,6 +105,12 @@ def create_payload_zip(output_zip: Path) -> int:
                     continue
                 fp = Path(root) / f
                 rel = fp.relative_to(BASE_DIR)
+                # Never ship the shop's own .env (tunnel tokens, LAN IP, secrets)
+                if f == ".env":
+                    continue
+                # Customer uploads: keep only the placeholder file
+                if "uploads" in rel.parts and f != ".gitkeep":
+                    continue
                 zf.write(fp, rel)
                 file_count += 1
 
@@ -715,9 +726,17 @@ def main():
         success = build_with_standalone_csharp(csc_exe, final_exe)
 
     if success and final_exe.exists():
+        if final_exe.parent != BASE_DIR:
+            target = BASE_DIR / final_exe.name
+            try:
+                target.unlink(missing_ok=True)
+                final_exe.replace(target)
+                final_exe = target
+            except OSError as exc:
+                print(f"[!] Could not move installer to project root: {exc}")
         size_mb = final_exe.stat().st_size / (1024 * 1024)
         print("============================================================")
-        print("  🎉 INSTALLER BUILD SUCCEEDED!")
+        print("  INSTALLER BUILD SUCCEEDED!")
         print("============================================================")
         print(f"Installer Path: {final_exe.resolve()}")
         print(f"File Size:      {size_mb:.2f} MB")

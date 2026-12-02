@@ -22,7 +22,7 @@ from .state_machine import record_job_event_py, validate_transition_py
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/gateway", tags=["gateway"])
+router = APIRouter(prefix="/gateway", tags=["gateway"])
 
 UPLOAD_DIR = Path(ROOT) / "uploads"
 

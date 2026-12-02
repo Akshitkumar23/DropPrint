@@ -17,7 +17,7 @@ AppUpdatesURL={#MyAppURL}
 DefaultDirName=C:\DropPrint
 DefaultGroupName=DropPrint
 AllowNoIcons=yes
-OutputDir=dist
+OutputDir=.
 OutputBaseFilename=DropPrint_Setup
 SetupIconFile=assets\dropprint.ico
 Compression=lzma2/ultra64
@@ -46,7 +46,6 @@ Source: "Setup_Desktop_Shortcut.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Install_Windows_AutoStart.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "cloudflared.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: ".env.example"; DestDir: "{app}"; Flags: ignoreversion
-Source: ".env"; DestDir: "{app}"; Flags: ignoreversion onlyifdoesntexist
 Source: "HANDOVER_GUIDE.md"; DestDir: "{app}"; Flags: ignoreversion isreadme
 Source: "README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
@@ -60,8 +59,8 @@ Source: "frontend\*"; DestDir: "{app}\frontend"; Flags: ignoreversion recursesub
 ; Backend Server
 Source: "mfp-print-scan-server\*"; DestDir: "{app}\mfp-print-scan-server"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.pyc, __pycache__, .pytest_cache, test_*, *.log, *.db, *.db-*, *.db-wal, *.db-shm, data\*"
 
-; Bundled Python Virtual Environment & Dependencies
-Source: ".venv\*"; DestDir: "{app}\.venv"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.pyc, __pycache__, .pytest_cache"
+; Bundled portable Python runtime & dependencies (no Python install needed)
+Source: "python_embed\*"; DestDir: "{app}\python_embed"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.pyc, __pycache__, .pytest_cache"
 
 [Icons]
 Name: "{autodesktop}\DropPrint Counter"; Filename: "{app}\Start_DropPrint.bat"; WorkingDir: "{app}"; IconFilename: "{app}\assets\dropprint.ico"; Tasks: desktopicon

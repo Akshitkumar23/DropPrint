@@ -202,6 +202,7 @@ async def customer_create_job(
     target_filename = "document.pdf"
     file_r2_key = ""
     file_size = 0
+    created_disk_path: Optional[Path] = None
 
     content_type = request.headers.get("content-type", "")
 
@@ -266,6 +267,7 @@ async def customer_create_job(
         target_filename = Path(file.filename or "document.pdf").name
         suffix = Path(target_filename).suffix.lower()
         disk_path = UPLOAD_DIR / f"{file_id}.pdf"
+        created_disk_path = disk_path
         file_size = len(content)
 
         if header == b"%PDF-":
@@ -310,10 +312,15 @@ async def customer_create_job(
     if not file_r2_key:
         raise HTTPException(status_code=400, detail="Missing print file or file_r2_key")
 
+    def discard_new_file() -> None:
+        if created_disk_path is not None:
+            created_disk_path.unlink(missing_ok=True)
+
     cur = conn.cursor()
     cur.execute("SELECT id, currency FROM shops WHERE id = ?", (target_shop_id,))
     shop = cur.fetchone()
     if not shop:
+        discard_new_file()
         raise HTTPException(status_code=404, detail=f"Shop '{target_shop_id}' not found")
 
     cur.execute(
